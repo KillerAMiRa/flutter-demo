@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>LeaferJS Track Demo</title>
+    <!-- 引入 LeaferJS 核心库 -->
+    <script src="https://unpkg.com/leafer-ui"></script>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background-color: #0D1117;
+            overflow: hidden;
+            font-family: sans-serif;
+        }
+        #app {
+            width: 100%;
+            height: 100%;
+        }
+        #ui {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            z-index: 10;
+            color: white;
+            display: flex;
+            align-items: center;
+            gap: 15px;
+        }
+        button {
+            background: #00FF2A;
+            color: black;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 5px;
+            font-weight: bold;
+            cursor: pointer;
+            font-size: 16px;
+        }
+        #fps {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            color: #00FF2A;
+            font-weight: bold;
+            font-size: 18px;
+            background: rgba(0,0,0,0.5);
+            padding: 5px 10px;
+            border-radius: 4px;
+        }
+    </style>
+</head>
+<body>
+    <div id="ui">
+        <span id="carCountText">当前车辆: 0</span>
+        <button id="addBtn">+ 增加 20 辆车</button>
+    </div>
+    <div id="fps">FPS: 0</div>
+    <!-- Leafer 渲染容器 -->
+    <div id="app"></div>
+
+    <!-- 借用浏览器底层的 SVG Path 引擎来进行极速的曲率和切线数学计算 -->
+    <svg width="0" height="0" style="position:absolute;visibility:hidden;">
+        <path id="trackMath" d="" />
+    </svg>
+
+    <script>
+        // 使用立即执行函数 (IIFE) 隔离作用域，避免与库暴露的全局变量同名冲突
+        (() => {
+            const { Leafer, Path, Group, Rect, Text } = LeaferUI;
+
+            const w = window.innerWidth;
+            const h = window.innerHeight;
+            
+            // 响应式路线参数 (与 Flutter Demo 同样的 U型跑道)
+            const pX = w * 0.15;
+            const pY = h * 0.2;
+            const curve = w * 0.2;
+            const startY = h + 100;
+
+            const svgPathStr = `M ${pX} ${startY} 
+                                L ${pX} ${pY + curve} 
+                                Q ${pX} ${pY} ${pX + curve} ${pY} 
+                                L ${w - pX - curve} ${pY} 
+                                Q ${w - pX} ${pY} ${w - pX} ${pY + curve} 
+                                L ${w - pX} ${startY}`;
+
+            // 把路径喂给隐藏的 SVG 以便稍后计算小车位置
+            const trackMath = document.getElementById('trackMath');
+            trackMath.setAttribute('d', svgPathStr);
+            const totalLength = trackMath.getTotalLength();
+
+            // ==========================================
+            // 1. 初始化 Leafer Canvas 引擎
+            // ==========================================
+            const leafer = new Leafer({ 
+                view: 'app',
+                type: 'app' // 使用 app 模式，支持未来无限增加 Layer 层
+            });
+
+            // ==========================================
+            // 2. 绘制静态跑道
+            // ==========================================
+            const trackLayer = new Group();
+            leafer.add(trackLayer);
+
+            // 路面实体
+            trackLayer.add(new Path({
+                path: svgPathStr,
+                stroke: '#2A2E35',
+                strokeWidth: w * 0.12,
+                strokeCap: 'round',
+                strokeJoin: 'round'
+            }));
+
+            // 道路中心虚线 (Leafer 原生支持 strokeDashPattern，性能极高)
+            trackLayer.add(new Path({
+                path: svgPathStr,
+                stroke: 'rgba(255,255,255,0.25)',
+                strokeWidth: 2,
+                strokeDashPattern: [24, 24]
+            }));
+
+            // ==========================================
+            // 3. 车辆实体组装
+            // ==========================================
+            const carLayer = new Group();
+            leafer.add(carLayer);
+
+            let cars = [];
+            let carCount = 0;
+            const colors = ['#00FF2A', '#FFB13D', '#FF4040'];
+
+            function addCars(num) {
+                for(let i=0; i<num; i++) {
+                    const color = colors[carCount % 3];
+                    const carIndex = carCount;
+
+                    // 容器：决定小车 (x,y)
+                    const container = new Group();
+                    
+                    // 车身：负责自转角度，不影响文字标签
+                    const bodyGroup = new Group();
+
+                    // 阴影底盘
+                    const shadow = new Rect({
+                        width: 70, height: 36, around: 'center',
+                        fill: 'black', opacity: 0.5, y: 8,
+                        shadow: { x: 0, y: 0, blur: 6, color: 'rgba(0,0,0,0.5)' },
+                        cornerRadius: 8
+                    });
+
+                    // 彩色车身
+                    const body = new Rect({
+                        width: 70, height: 36, around: 'center',
+                        fill: color, cornerRadius: 8
+                    });
+
+                    // 车窗
+                    const windowFront = new Rect({
+                        x: 12, y: 0, width: 14, height: 28, around: 'center',
+                        fill: 'rgba(0,0,0,0.65)', cornerRadius: 3
+                    });
+                    const windowBack = new Rect({
+                        x: -18, y: 0, width: 8, height: 28, around: 'center',
+                        fill: 'rgba(0,0,0,0.65)', cornerRadius: 2
+                    });
+
+                    bodyGroup.add(shadow);
+                    bodyGroup.add(body);
+                    bodyGroup.add(windowFront);
+                    bodyGroup.add(windowBack);
+
+                    // 悬浮文字容器 (在上面固定偏移)
+                    const labelGroup = new Group({ y: -45 });
+                    
+                    const pill = new Rect({
+                        width: 70, height: 20, around: 'center',
+                        fill: 'rgba(0,0,0,0.85)', cornerRadius: 10
+                    });
+
+                    const txt = new Text({
+                        text: `TTL 0${carIndex % 5}:${(carIndex * 17 % 60).toString().padStart(2, '0')}`,
+                        fill: color === '#00FF2A' ? 'white' : color,
+                        fontSize: 11, fontWeight: 'bold', around: 'center'
+                    });
+
+                    labelGroup.add(pill);
+                    labelGroup.add(txt);
+
+                    container.add(bodyGroup);
+                    container.add(labelGroup);
+                    carLayer.add(container);
+
+                    cars.push({
+                        element: container,
+                        bodyGroup: bodyGroup,
+                        progress: (carIndex / 15) % 1.0,
+                        speed: 0.0008 + (Math.random() * 0.0004) // 每辆车速度有微小差异
+                    });
+
+                    carCount++;
+                }
+                document.getElementById('carCountText').innerText = `当前车辆: ${carCount}`;
+            }
+
+            // 先来 15 辆
+            addCars(15);
+
+            // 绑定按钮事件
+            document.getElementById('addBtn').addEventListener('click', () => {
+                addCars(20);
+            });
+
+            // ==========================================
+            // 4. 高性能 RAF 动画与 FPS 监测
+            // ==========================================
+            let lastTime = performance.now();
+            let frames = 0;
+            const fpsEl = document.getElementById('fps');
+
+            function renderLoop(time) {
+                frames++;
+                if (time - lastTime >= 1000) {
+                    fpsEl.innerText = `FPS: ${frames}`;
+                    frames = 0;
+                    lastTime = time;
+                }
+
+                for (let i = 0; i < cars.length; i++) {
+                    const car = cars[i];
+                    car.progress += car.speed;
+                    if (car.progress > 1.0) car.progress -= 1.0;
+
+                    const dist = car.progress * totalLength;
+                    
+                    // SVG API 直接提取路径上该进度的坐标
+                    const pt1 = trackMath.getPointAtLength(dist);
+                    
+                    // 取微小前进步长的点计算角度切线
+                    const dist2 = Math.min(dist + 1, totalLength);
+                    const pt2 = trackMath.getPointAtLength(dist2);
+                    const angleDeg = Math.atan2(pt2.y - pt1.y, pt2.x - pt1.x) * 180 / Math.PI;
+
+                    // 赋值给 LeaferJS 对象，它会在底层自动触发 Canvas 极速重绘
+                    car.element.x = pt1.x;
+                    car.element.y = pt1.y;
+                    car.bodyGroup.rotation = angleDeg;
+                }
+
+                requestAnimationFrame(renderLoop);
+            }
+
+            requestAnimationFrame(renderLoop);
+        })();
+    </script>
+</body>
+</html>
